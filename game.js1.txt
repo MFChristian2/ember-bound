@@ -1,0 +1,698 @@
+(() => {
+"use strict";
+
+const $ = id => document.getElementById(id);
+
+const canvas = $("game"), ctx = canvas.getContext("2d");
+const mini = $("minimap"), mctx = mini.getContext("2d");
+
+const TILE = 32, W = 180, H = 100, GRAVITY = .48;
+
+let world = [], camera = {x:0,y:0};
+let paused = false, dead = false, activeModal = null;
+let selected = "sword", soundOn = false;
+let toastTimer = 0, lastTime = 0, frame = 0;
+
+let particles = [], drops = [], enemies = [];
+let projectiles = [], structures = [];
+
+const inventory = {
+    wood:0, stone:0, copper:0, iron:0,
+    crystal:0, gel:0, herb:0, coins:0
+};
+
+const itemInfo = {
+    sword:{
+        name:"Iron-edge sword",
+        desc:"Balanced melee damage",
+        damage:34
+    },
+    shield:{
+        name:"Oakguard shield",
+        desc:"Hold to brace and reduce damage"
+    },
+    pickaxe:{
+        name:"Sturdy pickaxe",
+        desc:"Mine blocks and uncover treasure"
+    },
+    bow:{
+        name:"Hunter's bow",
+        desc:"Fire arrows at distant enemies",
+        damage:24
+    },
+    torch:{
+        name:"Ember torch",
+        desc:"Light up the caves around you"
+    }
+};
+
+const blockInfo = {
+    1:{name:"Grass",hard:1,drop:"dirt",color:"#5c9b52"},
+    2:{name:"Dirt",hard:1,drop:"dirt",color:"#916341"},
+    3:{name:"Stone",hard:2,drop:"stone",color:"#687987"},
+    4:{name:"Copper ore",hard:3,drop:"copper",color:"#c47b4b"},
+    5:{name:"Iron ore",hard:4,drop:"iron",color:"#a9b8c3"},
+    6:{name:"Crystal",hard:5,drop:"crystal",color:"#65d6df"},
+    7:{name:"Wood",hard:2,drop:"wood",color:"#97613b"},
+    8:{name:"Leaves",hard:1,drop:"herb",color:"#4b985d"},
+    9:{name:"Bedrock",hard:999,drop:null,color:"#303b4b"},
+    10:{name:"Moss stone",hard:3,drop:"stone",color:"#58765c"}
+};
+
+const names = {
+    wood:"Wood",stone:"Stone",copper:"Copper",
+    iron:"Iron",crystal:"Crystal",gel:"Gel",
+    herb:"Herbs",coins:"Coins"
+};
+
+const emojis = {
+    wood:"🪵",stone:"🪨",copper:"🟠",iron:"⚙️",
+    crystal:"💎",gel:"🟢",herb:"🌿",coins:"🪙"
+};
+
+const player = {
+    x:6*TILE,y:0,w:22,h:29,
+    vx:0,vy:0,
+    health:100,maxHealth:100,
+    ground:false,face:1,
+    invuln:0,attackCd:0,
+    level:1,xp:0,need:100,
+    damage:1,defense:0,
+    spawnX:6*TILE,spawnY:0,
+    torch:0
+};
+
+const boss = {
+    x:0,y:0,hp:450,max:450,
+    active:false,dead:false,cool:0,kind:0
+};
+
+const bossTypes = [
+    {
+        name:"THE MOSS TITAN",
+        depth:0,hp:450,
+        color:"#588b55",damage:14
+    },
+    {
+        name:"CINDER WYRM",
+        depth:1150,hp:650,
+        color:"#bd6040",damage:19
+    },
+    {
+        name:"THE CRYSTAL WARDEN",
+        depth:2100,hp:900,
+        color:"#5ac4d2",damage:24
+    }
+];
+
+const keys = {};
+
+let stats = {
+    mined:0,
+    kills:0,
+    bosses:0
+};
+
+function rand(a,b) {
+    return a + Math.random() * (b-a);
+}
+
+function clamp(v,a,b) {
+    return Math.max(a,Math.min(b,v));
+}
+
+function surfaceAt(x) {
+    return Math.floor(
+        13 +
+        Math.sin(x*.055)*2.5 +
+        Math.sin(x*.013)*4 +
+        Math.sin(x*.21)*.6
+    );
+}
+
+// WORLD GENERATION
+
+function generate() {
+    world = Array.from(
+        {length:H},
+        () => Array(W).fill(0)
+    );
+
+    for(let x=0;x<W;x++) {
+        let s=surfaceAt(x);
+
+        for(let y=0;y<H;y++) {
+            if(y<s) continue;
+
+            let depth=y-s;
+            let r=Math.random();
+            let type=depth===0?1:depth<5?2:3;
+
+            if(depth>6&&r<.035) type=4;
+            if(depth>13&&r<.027) type=5;
+            if(depth>25&&r<.025) type=6;
+            if(depth>35&&r<.08) type=10;
+
+            if(y===H-1) type=9;
+
+            world[y][x]=type;
+        }
+
+        if(
+            x%8===0 &&
+            x>12 &&
+            x<W-12 &&
+            Math.random()<.48
+        ) {
+            let s2=surfaceAt(x);
+            let trunk=3+Math.floor(Math.random()*3);
+
+            for(
+                let y=s2-1;
+                y>=s2-trunk;
+                y--
+            ) {
+                if(y>=0) world[y][x]=7;
+            }
+
+            for(
+                let yy=s2-trunk-2;
+                yy<=s2-trunk+1;
+                yy++
+            ) {
+                for(let xx=x-2;xx<=x+2;xx++) {
+                    if(
+                        yy>=0 &&
+                        xx>=0 &&
+                        xx<W &&
+                        Math.abs(xx-x)+
+                        Math.abs(yy-(s2-trunk))<4 &&
+                        world[yy][xx]===0
+                    ) {
+                        world[yy][xx]=8;
+                    }
+                }
+            }
+        }
+    }
+
+    // Starter camp clearing
+    for(let x=2;x<18;x++) {
+        let s=surfaceAt(x);
+        for(let y=0;y<s;y++) {
+            world[y][x]=0;
+        }
+    }
+
+    // Small cave network
+    for(let x=28;x<49;x++) {
+        let y=surfaceAt(x)+10+
+            Math.floor(Math.sin(x*.3)*2);
+
+        if(y<H-2) world[y][x]=0;
+    }
+
+    // Starting shaft
+    for(let y=surfaceAt(6);y<H;y++) {
+        world[y][6]=y===H-1?9:0;
+    }
+
+    player.y=(surfaceAt(6)-1)*TILE-player.h;
+    player.spawnY=player.y;
+}
+
+function resize() {
+    const r=canvas.getBoundingClientRect();
+    const d=Math.min(devicePixelRatio||1,2);
+
+    canvas.width=Math.max(1,Math.floor(r.width*d));
+    canvas.height=Math.max(1,Math.floor(r.height*d));
+
+    ctx.setTransform(d,0,0,d,0,0);
+}
+
+window.addEventListener("resize",resize);
+resize();
+generate();
+
+// COLLISION
+
+function solid(tx,ty) {
+    if(tx<0||tx>=W||ty>=H) return true;
+    if(ty<0) return false;
+
+    return world[ty][tx]!==0;
+}
+
+function hit(x,y,w,h) {
+    const l=Math.floor(x/TILE);
+    const r=Math.floor((x+w-1)/TILE);
+    const t=Math.floor(y/TILE);
+    const b=Math.floor((y+h-1)/TILE);
+
+    for(let yy=t;yy<=b;yy++) {
+        for(let xx=l;xx<=r;xx++) {
+            if(solid(xx,yy)) return true;
+        }
+    }
+
+    return false;
+}
+
+// MESSAGES AND SAVING
+
+function toast(s) {
+    const el=$("toast");
+    el.textContent=s;
+    el.classList.add("show");
+
+    clearTimeout(toastTimer);
+
+    toastTimer=setTimeout(
+        ()=>el.classList.remove("show"),
+        1900
+    );
+}
+
+function flash() {
+    $("screenFlash").animate(
+        [{opacity:.28},{opacity:0}],
+        {duration:320}
+    );
+}
+
+function save() {
+    const data = {
+        world,
+        player:{
+            x:player.x,
+            y:player.y,
+            health:player.health,
+            level:player.level,
+            xp:player.xp,
+            need:player.need
+        },
+        inventory,
+        stats,
+        boss:{
+            dead:boss.dead,
+            kind:boss.kind
+        }
+    };
+
+    try {
+        localStorage.setItem(
+            "emberbound-save-v1",
+            JSON.stringify(data)
+        );
+
+        $("saveStatus").textContent="● Saved";
+
+        setTimeout(
+            ()=>$("saveStatus").textContent="● Autosave on",
+            1300
+        );
+    } catch(e) {
+        $("saveStatus").textContent="● Save unavailable";
+    }
+}
+
+function load() {
+    try {
+        const raw=localStorage.getItem("emberbound-save-v1");
+        if(!raw) return;
+
+        const d=JSON.parse(raw);
+
+        if(
+            d.world &&
+            d.world.length===H &&
+            d.world[0].length===W
+        ) {
+            world=d.world;
+        }
+
+        Object.assign(player,d.player||{});
+        Object.assign(inventory,d.inventory||{});
+        Object.assign(stats,d.stats||{});
+        Object.assign(boss,d.boss||{});
+
+        toast("Your saved world has returned.");
+    } catch(e) {
+        console.warn("Save could not be loaded",e);
+    }
+}
+
+load();
+setInterval(save,12000);
+
+// EXPERIENCE AND HUD
+
+function addXP(n) {
+    player.xp+=n;
+
+    while(player.xp>=player.need) {
+        player.xp-=player.need;
+        player.level++;
+        player.need=Math.floor(player.need*1.35);
+        player.maxHealth+=10;
+        player.health=player.maxHealth;
+        player.damage+=2;
+
+        toast("LEVEL UP! You reached level "+player.level);
+        flash();
+    }
+
+    updateHUD();
+}
+
+function updateHUD() {
+    $("healthText").textContent=
+        Math.ceil(player.health)+" / "+player.maxHealth;
+
+    $("healthFill").style.width=
+        clamp(player.health/player.maxHealth*100,0,100)+"%";
+
+    $("xpText").textContent=
+        player.xp+" / "+player.need;
+
+    $("xpFill").style.width=
+        player.xp/player.need*100+"%";
+
+    $("levelText").textContent=
+        "LEVEL "+player.level+" · "+
+        (player.level<4?"NOVICE":
+        player.level<8?"SCOUT":"VANGUARD");
+
+    $("levelBadge").textContent=player.level;
+
+    $("coinText").textContent=inventory.coins;
+    $("crystalText").textContent=inventory.crystal;
+
+    const depth=Math.max(
+        0,
+        Math.floor(
+            (player.y/TILE-
+            surfaceAt(Math.floor(player.x/TILE)))*2
+        )
+    );
+
+    $("depthText").textContent=depth+"m";
+
+    $("depthLabel").textContent=
+        depth>75?"DEEP CAVERNS · "+depth+"m":
+        depth>0?"UNDERGROUND · "+depth+"m":
+        "SURFACE · 0m";
+
+    $("coords").textContent=
+        "X "+Math.floor(player.x/TILE)+
+        " · Y "+Math.floor(player.y/TILE);
+
+    $("bossHud").classList.toggle(
+        "hidden",
+        !boss.active||boss.dead
+    );
+
+    if(boss.active) {
+        $("bossName").textContent=bossTypes[boss.kind].name;
+        $("bossFill").style.width=
+            (boss.hp/boss.max*100)+"%";
+    }
+
+    renderResources();
+    renderQuest();
+}
+
+function renderResources() {
+    const g=$("resourceGrid");
+
+    g.innerHTML=[
+        "wood","stone","copper","iron",
+        "crystal","gel","herb","coins"
+    ].map(k=>`
+        <div class="resource">
+            <span>${emojis[k]}</span>
+            <b>${inventory[k]}</b>
+            <small>${names[k]}</small>
+        </div>
+    `).join("");
+}
+
+function renderQuest() {
+    let n=stats.mined;
+    let goal=5;
+    let title="First discoveries";
+    let desc="Mine 5 blocks to learn the land.";
+
+    if(n>=5&&stats.kills<3) {
+        n=stats.kills;
+        goal=3;
+        title="Cave troubles";
+        desc="Defeat 3 slimes lurking underground.";
+    } else if(stats.kills>=3&&stats.bosses<1) {
+        n=stats.bosses;
+        goal=1;
+        title="A forest awakens";
+        desc="Find and defeat the Moss Titan.";
+    } else if(stats.bosses>=1) {
+        n=stats.bosses;
+        goal=3;
+        title="Ancient echoes";
+        desc="Defeat all three ancient guardians.";
+    }
+
+    $("questTitle").textContent=title;
+    $("questDesc").textContent=desc;
+
+    $("questProgress").textContent=
+        Math.min(n,goal)+" / "+goal;
+
+    $("questFill").style.width=
+        Math.min(100,n/goal*100)+"%";
+}
+
+// EQUIPMENT
+
+function setTool(t) {
+    selected=t;
+
+    document.querySelectorAll(".slot").forEach(b=>{
+        b.classList.toggle(
+            "selected",
+            b.dataset.item===t
+        );
+    });
+
+    $("equippedNote").textContent=
+        itemInfo[t].name+" · "+itemInfo[t].desc;
+}
+
+document.querySelectorAll(".slot").forEach(b=>{
+    b.addEventListener(
+        "click",
+        ()=>setTool(b.dataset.item)
+    );
+});
+
+function spawnDrop(x,y,type,count=1) {
+    drops.push({
+        x,y,
+        vx:rand(-1,1),
+        vy:-rand(2,4),
+        type,count,
+        life:900
+    });
+}
+
+// MINING
+
+function mine() {
+    if(selected!=="pickaxe") {
+        toast("Equip your pickaxe to mine.");
+        return;
+    }
+
+    const px=
+        player.x+player.w/2+player.face*36;
+
+    const py=player.y+player.h*.55;
+
+    const tx=Math.floor(px/TILE);
+    const ty=Math.floor(py/TILE);
+
+    if(tx<0||tx>=W||ty<0||ty>=H) return;
+
+    const id=world[ty][tx];
+    const b=blockInfo[id];
+
+    if(!id||!b) return;
+
+    if(
+        Math.hypot(
+            tx*TILE+16-(player.x+player.w/2),
+            ty*TILE+16-(player.y+player.h/2)
+        )>112
+    ) {
+        toast("That block is out of reach.");
+        return;
+    }
+
+    if(b.hard>6) {
+        toast("This ancient stone cannot be broken.");
+        return;
+    }
+
+    world[ty][tx]=0;
+    stats.mined++;
+
+    if(b.drop) {
+        let amount=id===6?1:
+            1+Math.floor(Math.random()*2);
+
+        inventory[b.drop]=
+            (inventory[b.drop]||0)+amount;
+
+        spawnDrop(
+            tx*TILE+16,
+            ty*TILE+12,
+            b.drop,
+            amount
+        );
+    }
+
+    addXP(12);
+
+    particlesBurst(
+        tx*TILE+16,
+        ty*TILE+16,
+        b.color,
+        7
+    );
+
+    updateHUD();
+}
+
+function particlesBurst(x,y,color,n=8) {
+    for(let i=0;i<n;i++) {
+        particles.push({
+            x,y,
+            vx:rand(-2,2),
+            vy:rand(-3,1),
+            life:rand(15,32),
+            color,
+            size:rand(2,5)
+        });
+    }
+}
+
+// WEAPONS AND ACTIONS
+
+function use() {
+    if(paused||dead) return;
+
+    if(selected==="pickaxe") {
+        mine();
+        return;
+    }
+
+    if(selected==="torch") {
+        player.torch=600;
+        toast("Your torch lights the nearby caves.");
+        return;
+    }
+
+    if(selected==="shield") {
+        player.defense=
+            player.invuln>0?player.defense:12;
+
+        player.invuln=
+            Math.max(player.invuln,55);
+
+        toast("Shield up — damage reduced.");
+        return;
+    }
+
+    if(player.attackCd>0) return;
+
+    player.attackCd=selected==="bow"?32:22;
+
+    if(selected==="bow") {
+        projectiles.push({
+            x:player.x+player.w/2,
+            y:player.y+12,
+            vx:player.face*8,
+            vy:0,
+            life:90,
+            damage:24
+        });
+
+        return;
+    }
+
+    const range=55;
+    let hitSomething=false;
+
+    for(const e of enemies) {
+        if(
+            e.hp>0 &&
+            Math.abs(e.x-player.x)<range &&
+            Math.abs(e.y-player.y)<60 &&
+            Math.sign(e.x-player.x)===player.face
+        ) {
+            e.hp-=itemInfo.sword.damage+player.damage;
+            hitSomething=true;
+
+            particlesBurst(e.x,e.y,"#f4c06d",6);
+
+            if(e.hp<=0) {
+                stats.kills++;
+                inventory.gel+=
+                    1+Math.floor(Math.random()*2);
+                inventory.coins+=5;
+
+                addXP(35);
+                toast("Slime defeated · +gel +coins");
+            }
+        }
+    }
+
+    if(
+        boss.active &&
+        !boss.dead &&
+        Math.abs(boss.x-player.x)<85
+    ) {
+        boss.hp-=itemInfo.sword.damage+player.damage;
+
+        if(boss.hp<=0) defeatBoss();
+
+        hitSomething=true;
+
+        particlesBurst(
+            boss.x,boss.y,"#ffad70",8
+        );
+    }
+
+    if(!hitSomething) {
+        particlesBurst(
+            player.x+player.face*30,
+            player.y+14,
+            "#dce8ef",
+            3
+        );
+    }
+}
+
+function defeatBoss() {
+    boss.dead=true;
+    boss.active=false;
+
+    stats.bosses++;
+    inventory.crystal+=8;
+    inventory.coins+=100;
+
+    addXP(250);
+
+    toast("GUARDIAN FALLEN! Ancient treasure claimed.");
+    flash();
+    save();
+}

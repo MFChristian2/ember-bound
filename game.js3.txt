@@ -1,0 +1,497 @@
+// MENUS AND INVENTORY
+
+function openModal(title,eyebrow,html) {
+    paused=true;
+    activeModal=title;
+
+    $("modalTitle").textContent=title;
+    $("modalEyebrow").textContent=eyebrow;
+    $("modalContent").innerHTML=html;
+
+    $("modal").classList.remove("hidden");
+}
+
+function closeModal() {
+    $("modal").classList.add("hidden");
+    activeModal=null;
+    paused=false;
+}
+
+$("closeModal").onclick=closeModal;
+
+$("modal").addEventListener("click",e=>{
+    if(e.target===$("modal")) closeModal();
+});
+
+function inventoryModal() {
+    openModal(
+        "Your backpack",
+        "FIELD EQUIPMENT",
+        `
+        <div class="modal-grid">
+        ${Object.keys(names).map(k=>`
+            <div class="modal-item">
+                <span class="emoji">${emojis[k]}</span>
+                <div>
+                    <b>${names[k]}</b>
+                    <small>Carried: ${inventory[k]}</small>
+                </div>
+            </div>
+        `).join("")}
+        </div>
+        <p class="modal-note">
+        Resources are collected automatically when you
+        mine or defeat creatures. Crafting consumes
+        materials from this backpack.
+        </p>
+        `
+    );
+}
+
+// CRAFTING RECIPES
+
+const recipes = [
+    {
+        name:"Trail torch",
+        emoji:"🔥",
+        desc:"A pocket of warm light for dark caves.",
+        cost:{wood:3,gel:1},
+        give:{torch:1}
+    },
+    {
+        name:"Copper blade",
+        emoji:"🗡️",
+        desc:"A stronger sword. Adds 12 melee damage.",
+        cost:{wood:4,copper:8},
+        give:{blade:1}
+    },
+    {
+        name:"Iron armor",
+        emoji:"🦺",
+        desc:"Reinforced armor. Adds 8 defense.",
+        cost:{iron:12,stone:8},
+        give:{armor:1}
+    },
+    {
+        name:"Crystal charm",
+        emoji:"💠",
+        desc:"A charm that increases maximum vitality.",
+        cost:{crystal:5,herb:3},
+        give:{charm:1}
+    },
+    {
+        name:"Healing tonic",
+        emoji:"🧪",
+        desc:"Restore 45 vitality instantly.",
+        cost:{herb:3,gel:2},
+        give:{potion:1}
+    }
+];
+
+let upgrades = {
+    blade:false,
+    armor:false,
+    charm:false
+};
+
+function craftModal() {
+    openModal(
+        "Crafting bench",
+        "RECIPES & UPGRADES",
+        `
+        <div class="recipe-list">
+        ${recipes.map((r,i)=>`
+            <div class="recipe">
+                <span class="emoji">${r.emoji}</span>
+                <div>
+                    <b>${r.name}</b>
+                    <small>
+                        ${r.desc}<br>
+                        Cost:
+                        ${Object.entries(r.cost)
+                            .map(([k,v])=>v+" "+names[k])
+                            .join(" · ")}
+                    </small>
+                </div>
+                <button data-craft="${i}"
+                    ${canCraft(r)?"":"disabled"}>
+                    ${r.give.potion?"Brew":"Craft"}
+                </button>
+            </div>
+        `).join("")}
+        </div>
+        <p class="modal-note">
+        Some upgrades can only be crafted once.
+        Explore and mine deeper to find the rare
+        materials needed.
+        </p>
+        `
+    );
+
+    document.querySelectorAll("[data-craft]").forEach(b=>{
+        b.onclick=()=>craft(+b.dataset.craft);
+    });
+}
+
+function canCraft(r) {
+    let key=Object.keys(r.give)[0];
+
+    return (
+        (!upgrades[key]||r.give.potion) &&
+        Object.entries(r.cost).every(
+            ([k,v])=>inventory[k]>=v
+        )
+    );
+}
+
+function craft(i) {
+    let r=recipes[i];
+
+    if(!canCraft(r)) return;
+
+    for(const [k,v] of Object.entries(r.cost)) {
+        inventory[k]-=v;
+    }
+
+    let key=Object.keys(r.give)[0];
+
+    if(key==="blade") {
+        upgrades.blade=true;
+        player.damage+=12;
+    }
+
+    if(key==="armor") {
+        upgrades.armor=true;
+        player.defense+=8;
+    }
+
+    if(key==="charm") {
+        upgrades.charm=true;
+        player.maxHealth+=35;
+        player.health+=35;
+    }
+
+    if(key==="potion") {
+        player.health=Math.min(
+            player.maxHealth,
+            player.health+45
+        );
+    }
+
+    if(key==="torch") {
+        player.torch=1200;
+    }
+
+    toast(r.name+" ready!");
+
+    craftModal();
+    updateHUD();
+    save();
+}
+
+// SETTINGS
+
+function settingsModal() {
+    openModal(
+        "Settings",
+        "MAKE YOURSELF AT HOME",
+        `
+        <div class="setting-row">
+            <span>Sound effects</span>
+            <input id="soundToggle"
+                type="checkbox" ${soundOn?"checked":""}>
+        </div>
+
+        <div class="setting-row">
+            <span>Screen shake</span>
+            <input id="shakeToggle"
+                type="checkbox" checked>
+        </div>
+
+        <div class="setting-row">
+            <span>Show performance counter</span>
+            <input id="fpsToggle" type="checkbox">
+        </div>
+
+        <div class="setting-row">
+            <span>Autosave</span>
+            <b style="color:#7bd5ae">
+                ON · every 12 seconds
+            </b>
+        </div>
+
+        <p class="modal-note">
+        Your world is saved locally in this browser.
+        Use the same browser and device to continue
+        your adventure.
+        </p>
+
+        <button class="action-btn" id="saveNow">
+            Save world now
+        </button>
+
+        <button class="action-btn" id="resetWorld">
+            Reset world
+        </button>
+        `
+    );
+
+    $("soundToggle").onchange=e=>{
+        soundOn=e.target.checked;
+    };
+
+    $("saveNow").onclick=()=>{
+        save();
+        toast("World saved.");
+    };
+
+    $("resetWorld").onclick=()=>{
+        if(confirm(
+            "Start a new world? Your current local save will be replaced."
+        )) {
+            localStorage.removeItem("emberbound-save-v1");
+            location.reload();
+        }
+    };
+}
+
+// WORLD MAP
+
+function mapModal() {
+    openModal(
+        "World atlas",
+        "KNOWN LANDS",
+        `
+        <canvas id="bigMap"
+            width="500"
+            height="230"
+            style="
+                width:100%;
+                image-rendering:pixelated;
+                border:1px solid #355064;
+                border-radius:8px;
+                background:#0b1724
+            ">
+        </canvas>
+
+        <div class="map-legend">
+            <span>
+                <i style="background:#65a85a"></i>
+                Surface
+            </span>
+            <span>
+                <i style="background:#586c7b"></i>
+                Stone
+            </span>
+            <span>
+                <i style="background:#71e2e7"></i>
+                Crystal
+            </span>
+            <span>✦ You are here</span>
+        </div>
+
+        <p class="modal-note">
+        The map reveals the terrain as it exists.
+        Walk and dig to discover more of this world.
+        </p>
+        `
+    );
+
+    let c=$("bigMap");
+    let g=c.getContext("2d");
+
+    for(let x=0;x<W;x++) {
+        for(let y=0;y<H;y++) {
+            let id=world[y][x];
+
+            if(id) {
+                g.fillStyle=blockInfo[id].color;
+                g.fillRect(
+                    x*2.7,
+                    y*2.3,
+                    2.8,
+                    2.4
+                );
+            }
+        }
+    }
+
+    g.fillStyle="#ffe1a1";
+
+    g.fillRect(
+        player.x/TILE*2.7,
+        player.y/TILE*2.3,
+        5,5
+    );
+}
+
+$("inventoryBtn").onclick=inventoryModal;
+$("craftBtn").onclick=craftModal;
+$("mapBtn").onclick=mapModal;
+$("settingsBtn").onclick=settingsModal;
+
+// PAUSE AND RESUME
+
+function pause() {
+    paused=true;
+    $("pauseOverlay").classList.remove("hidden");
+}
+
+function resume() {
+    $("pauseOverlay").classList.add("hidden");
+    paused=false;
+}
+
+$("pauseBtn").onclick=()=>{
+    paused?resume():pause();
+};
+
+$("resumeBtn").onclick=resume;
+
+// RESPAWN
+
+$("respawnBtn").onclick=()=>{
+    player.health=player.maxHealth;
+
+    player.x=player.spawnX;
+    player.y=player.spawnY;
+
+    player.vx=player.vy=0;
+    player.invuln=100;
+
+    dead=false;
+
+    $("deathOverlay").classList.add("hidden");
+
+    toast("Back at camp. Keep exploring!");
+};
+
+// SOUND BUTTON
+
+$("soundBtn").onclick=()=>{
+    soundOn=!soundOn;
+
+    $("soundBtn").style.color=
+        soundOn?"#f0b45d":"#c4d5d9";
+
+    toast(
+        soundOn?"Sound enabled":"Sound muted"
+    );
+};
+
+// KEYBOARD CONTROLS
+
+document.addEventListener("keydown",e=>{
+    if(
+        ["ArrowLeft","ArrowRight","ArrowUp"," "]
+        .includes(e.key)
+    ) {
+        e.preventDefault();
+    }
+
+    keys[e.key]=true;
+
+    let k=e.key.toLowerCase();
+
+    if(k==="e"||k==="enter") use();
+    if(k==="i") inventoryModal();
+    if(k==="c") craftModal();
+    if(k==="m") mapModal();
+
+    if(k==="escape") {
+        if(activeModal) {
+            closeModal();
+        } else if(paused) {
+            resume();
+        } else {
+            pause();
+        }
+    }
+
+    if("12345".includes(e.key)) {
+        setTool([
+            "sword",
+            "shield",
+            "pickaxe",
+            "bow",
+            "torch"
+        ][+e.key-1]);
+    }
+});
+
+document.addEventListener("keyup",e=>{
+    keys[e.key]=false;
+});
+
+// MOBILE CONTROLS
+
+function bindHold(id,key) {
+    let b=$(id);
+
+    b.addEventListener("pointerdown",e=>{
+        e.preventDefault();
+        keys[key]=true;
+        b.setPointerCapture(e.pointerId);
+    });
+
+    for(const ev of [
+        "pointerup",
+        "pointercancel",
+        "lostpointercapture"
+    ]) {
+        b.addEventListener(ev,e=>{
+            keys[key]=false;
+        });
+    }
+}
+
+bindHold("leftBtn","left");
+bindHold("rightBtn","right");
+bindHold("jumpBtn","jump");
+
+$("useBtn").addEventListener("pointerdown",e=>{
+    e.preventDefault();
+    use();
+});
+
+// TOUCH / MOUSE GAME ACTION
+
+canvas.addEventListener("pointerdown",e=>{
+    if(paused||dead) return;
+
+    const r=canvas.getBoundingClientRect();
+
+    const wx=e.clientX-r.left+camera.x;
+    const wy=e.clientY-r.top+camera.y;
+
+    player.face=
+        wx>=player.x+player.w/2?1:-1;
+
+    if(selected==="pickaxe") {
+        mine();
+    } else {
+        use();
+    }
+});
+
+$("hotbar").addEventListener("click",e=>{});
+
+// CLEAR MOVEMENT WHEN WINDOW LOSES FOCUS
+
+window.addEventListener("blur",()=>{
+    keys.a=keys.d=false;
+    keys.left=keys.right=false;
+    keys.jump=false;
+    keys[" "]=false;
+});
+
+// SAVE WHEN LEAVING
+
+window.addEventListener("beforeunload",save);
+
+// START GAME
+
+updateHUD();
+requestAnimationFrame(tick);
+
+})();
